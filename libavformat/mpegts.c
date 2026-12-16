@@ -164,6 +164,14 @@ struct ProgramStreams {
     struct Stream streams[MAX_STREAMS_PER_PROGRAM];
 };
 
+/* Subset of struct Program needed by is_pmt_equal().  Keeping this
+ * small avoids a ~131 KiB stack frame in pmt_cb(). */
+struct ProgramPids {
+    unsigned int nb_pids;
+    unsigned int pids[MAX_PIDS_PER_PROGRAM];
+    uint8_t      stream_types[MAX_PIDS_PER_PROGRAM]; // stream_type for pid at same index in pids
+};
+
 struct MpegTSContext {
     const AVClass *class;
     /* user data */
@@ -2731,7 +2739,7 @@ static SectionContext *add_section_stream(MpegTSContext *ts, int pid, int stream
     return sect;
 }
 
-static int is_pmt_equal(const struct Program *new, const struct Program *old)
+static int is_pmt_equal(const struct Program *new, const struct ProgramPids *old)
 {
     const int offset = 2; // Program::pids[0] is pmt_pid, [1] is pcr_pid
     int i = offset;
@@ -2928,6 +2936,7 @@ static void pmt_cb(MpegTSFilter *filter, const uint8_t *section, int section_len
     MpegTSContext *ts = filter->u.section_filter.opaque;
     MpegTSSectionFilter *tssf = &filter->u.section_filter;
     struct ProgramStreams old_program;
+    struct ProgramPids old_pids = {0};
     SectionHeader h1, *h = &h1;
     PESContext *pes;
     AVStream *st;
@@ -2971,6 +2980,13 @@ static void pmt_cb(MpegTSFilter *filter, const uint8_t *section, int section_len
     if (old_program.nb_streams)
         memcpy(old_program.streams, prg->streams,
                old_program.nb_streams * sizeof(*old_program.streams));
+    if (prg != NULL) {
+        old_pids.nb_pids = prg->nb_pids;
+        for (unsigned i = 0; i < old_pids.nb_pids; i++) {
+            old_pids.pids[i] = prg->pids[i];
+            old_pids.stream_types[i] = prg->stream_types[i];
+        }
+    }
 
     if (!ts->skip_clear)
         clear_avprogram(ts, h->id);
@@ -3195,7 +3211,7 @@ static void pmt_cb(MpegTSFilter *filter, const uint8_t *section, int section_len
 
     /* if the pmt has changed, notify stream_changed listener */
     if (ts->stream->streams_changed != NULL && prg != NULL &&
-        !is_pmt_equal(prg, &old_program))
+        !is_pmt_equal(prg, &old_pids))
     {
         av_log(ts->stream, AV_LOG_DEBUG, "streams_changed()\n");
         ts->stream->streams_changed(ts->stream->stream_change_data, h->id);
